@@ -1,6 +1,6 @@
 # QNAP Homebridge Manager
 
-[網站（英文）](https://tasict.github.io/qnap-homebridge-manager/) · [English](README.md)
+[網站（英文）](https://developers.homebridge.io/qnap-homebridge-manager/) · [English](README.md)
 
 這是一個 QNAP 套件（QPKG），用來在一台 NAS 上跑好幾個 [Homebridge](https://homebridge.io)。每個 Homebridge 都在自己的 Docker 容器裡，在家裡的網路上有自己的位址，全部都在 QTS 桌面的同一個頁面管理。
 

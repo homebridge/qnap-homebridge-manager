@@ -1,6 +1,6 @@
 # QNAP Homebridge Manager
 
-[Website](https://tasict.github.io/qnap-homebridge-manager/) · [繁體中文](README.zh-TW.md)
+[Website](https://developers.homebridge.io/qnap-homebridge-manager/) · [繁體中文](README.zh-TW.md)
 
 A QNAP app (QPKG) for running several [Homebridge](https://homebridge.io) instances on one NAS. Each Homebridge runs in its own Docker container with its own address on your home network, and all of them are managed from one page on the QTS desktop.
 
