@@ -118,6 +118,11 @@ echo ""
 
 echo "Running qbuild..."
 qbuild --build-arch x86_64
+# qbuild writes the path it was given into the .md5; a release needs the bare name, for `md5sum -c` next to the download.
+for pkg in build/*.qpkg; do
+	[ -f "$pkg" ] || continue
+	(cd build && md5sum "${pkg##*/}" > "${pkg##*/}.md5")
+done
 echo ""
 
 echo "=== Build Results ==="
