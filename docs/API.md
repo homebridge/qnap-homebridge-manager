@@ -160,7 +160,7 @@ One exception to "under `/share/`": a link in a shared folder that leads outside
 }
 ```
 
-- `kind`: `create`, `apply`, `upgrade`, `rollback`, `remove`, `check_updates`.
+- `kind`: `create`, `apply`, `upgrade`, `rollback`, `remove`, `check_updates`, `app_update`.
 - `status`: `running`, `succeeded`, `failed`, `rolled_back` (the operation failed and the previous container is running again).
 - Step `status`: `pending`, `running`, `done`, `failed`, `skipped`.
 - `progress.percent` is 0–100 for the running step, or `null` when unknown.
@@ -177,7 +177,7 @@ One exception to "under `/share/`": a link in a shared folder that leads outside
 ```json
 {
   "user": "admin",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "docker": { "ok": true, "version": "27.1.2-qnap8", "error": null },
   "host": { "hostname": "NAS", "timezone": "Asia/Taipei" },
   "defaults": { "image": "homebridge/homebridge:latest", "restart": "always", "env": { "TZ": "Asia/Taipei" } }
@@ -265,6 +265,43 @@ Resolves the name on the NAS (up to 3 s). `valid` is `false` for a malformed nam
 
 Nothing checks in the background: there is no scheduled check. The UI sends `POST /updates/check` when the page is opened and `checked_at` is `null` or more than 10 minutes old, and when the user presses "check for updates" (always).
 
+### The app itself
+
+Updates of this package (the QPKG), from its GitHub releases. Only stable releases count (no draft, no prerelease, tag `v<x.y.z>`), with an asset named `Homebridge_<version>_x86_64.qpkg`.
+
+`GET /app` →
+
+```json
+{
+  "version": "1.2.0",
+  "repo": "homebridge/qnap-homebridge-manager",
+  "releases_url": "https://github.com/homebridge/qnap-homebridge-manager/releases",
+  "checked_at": "2026-12-14T09:00:00Z",
+  "available": true,
+  "skipped": false,
+  "latest": Release,
+  "current": Release,
+  "error": null,
+  "error_msg": null,
+  "last": { "from": "1.1.0", "to": "1.2.0", "ok": true, "at": "…", "job_id": "…" },
+  "job_id": null
+}
+```
+
+- `latest`: the newest stable release, or `null` before the first check; `available` when it is newer than `version`, `skipped` when the user skipped that version.
+- `current`: the release of the running version (for its notes), or `null`.
+- `error` / `error_msg`: why the last check found nothing (text / Msg), or `null`.
+- `last`: how the last update ended, or `null`. `job_id`: the running `app_update` job, or `null`.
+- Release: `{ "version", "tag", "title", "published_at", "notes", "url", "asset": { "name", "url", "size", "sha256" } }`. `notes` is the release's Markdown as written on GitHub: show it as text, never as HTML.
+
+`POST /app/check` → the same, after asking GitHub (synchronous, a second or two).
+
+`POST /app/skip` `{ "version": "1.3.0" }` (or `null` to stop skipping) → the same.
+
+`POST /app/install` `{ "version": "1.3.0" }` → `{ "job_id": "…" }` (kind `app_update`). 409 `conflict` when that version is not the `latest` of the last check or not newer; 409 `busy` while another job runs (`details.job_id`; the containers' tasks finish first, a `check_updates` job may go on) or an update already runs. While it runs, every other request that is not a `GET` (and not under `/app`) answers 409 `busy` ("The app is being updated…", `details.job_id` naming the update).
+
+Nothing checks in the background. The UI sends `POST /app/check` when the page is opened and `checked_at` is `null` or more than 6 hours old, after an update (for the notes of the new version), and when the user presses "check for updates".
+
 ### Jobs
 
 `GET /jobs/{id}?offset=0` → Job. `log` is the text from byte `offset`; pass `next_offset` on the next poll.
@@ -300,8 +337,12 @@ Additions and precisions from the implementation; nothing above is changed by th
 - Job steps by kind (the `label` keys in brackets): `create` / `apply` / `upgrade`: `pull` ("Download the image"), `stop` ("Stop the old container"), `create` ("Create the new container"), `start` ("Start the container"), `verify` ("Make sure it keeps running"), `cleanup` ("Remove unused images"); `rollback`: `stop` ("Stop the current container"), `restore` ("Switch back to the backup container"), `start`, `verify`, `cleanup`; `remove`: `stop` ("Stop the container"), `remove` ("Remove the container"), `backup` ("Remove the backup container"), `cleanup`; `check_updates`: `check` ("Check for image updates"). `progress` is filled while `pull` runs (create and apply pull only when the image is not local; upgrade always pulls) and during `check`. A static address that another container already uses fails the job before anything is downloaded.
 - Every job that removes a container or downloads an image ends with `cleanup`, whether it succeeded, failed or was rolled back (`skipped` only when Docker could not be reached at all); `DELETE …/backup` does the same before it answers. system-docker has no UI to remove images, so the images that nothing needs any more are removed there: the image of a replaced or deleted backup, of a removed instance, the one a failed create downloaded, the old image after a switch to another one. Nothing that a container of system-docker uses (stopped and backup containers count) is touched. An untagged image goes when every repository in its `RepoDigests` ends in `homebridge` (the rule of `GET /discover`) or a container the job removed used it; when its digests span several repositories each `repo@digest` is removed on its own (Docker refuses to remove such an image by id). A name (`repo:tag`) goes when it ends in `homebridge` or a container the job removed was created from it (or the job downloaded it), and neither an instance's `spec.image` nor another running job's target image is that name: an upgrade that was rolled back keeps the new image its instance names. Other packages' names and images, and Container Station's own daemon, are never touched; nothing is forced or pruned. Each removal (or failure) is a log line; `cleanup` never changes how the job ends. `remove` also removes a container that an interrupted rollback left under the temporary name `<name>.hbmgr-swap`.
 - Job `result`: `create` / `apply` / `upgrade` → `{ "changed": true, "container_id": "…" }` (upgrade without a new image: `{ "changed": false }`, the steps between `pull` and `cleanup` `skipped`; a container still `in_container_station` is always recreated); `rollback` → `{ "changed": true }`; `remove` → `{ "removed": true }`; `check_updates` → `{ "checked": 2, "available": 1 }`.
-- Job `error.code`: `verify_failed` (the new container stopped or restarted within 10 s), `docker_error`, `docker_unavailable`, `conflict` (address taken, no backup), `not_found`, `validation`, `busy`, `internal` (including a worker that died: "The background task stopped unexpectedly").
+- Job `error.code`: `verify_failed` (the new container stopped or restarted within 10 s; for `app_update`, a download that does not match), `download_failed`, `install_failed`, `docker_error`, `docker_unavailable`, `conflict` (address taken, no backup), `not_found`, `validation`, `busy`, `internal` (including a worker that died: "The background task stopped unexpectedly").
 - Job `log` lines follow "Localisation": `HH:MM:SS`, a tab, then a Msg as compact JSON (`12:20:05\t{"key":"Using the network {name}","args":{"name":"qnet-static-bond0-3f9a2c"}}`) or `|` and raw text. When a new container fails, the Msg "Last output of the new container:" is followed by its last output as `|` lines (tabs in that output become spaces).
+- Updates of the app (`appupdate.rs`, `https.rs`). The program speaks HTTPS itself: TLS by rustls (ring) against the Mozilla root certificates compiled into it (webpki-roots), HTTP/1.1 by `http.rs`; no other program takes part until the installer runs. Only `github.com`, `api.github.com` and `*.githubusercontent.com` are reached, over HTTPS (TLS 1.2 or 1.3), also after a redirect (at most 5); the release list is read from `https://api.github.com/repos/homebridge/qnap-homebridge-manager/releases` (at most 4 MiB, 30 s), and an asset is accepted only at `https://github.com/homebridge/qnap-homebridge-manager/releases/download/v<version>/Homebridge_<version>_x86_64.qpkg` with GitHub's `digest` (`sha256:…`) and a size up to 64 MiB. Releases are not signed: the trust is HTTPS to GitHub, the fixed repository and asset address, the SHA-256 GitHub lists for the asset and the package's own footer (the QDK name `Homebridge` and the version asked for). A download that does not match is deleted and never run.
+- `app_update` steps: `download` ("Download the new version", `progress.percent` while it runs, 15 min at most), `verify` ("Check the download": size, SHA-256, footer), `install` ("Install and restart the app"). `result` is `{ "from": "1.2.0", "to": "1.3.0" }` from the start (so the page can name the version while the app restarts), plus `"version"` once installed. `error.code`: `download_failed`, `verify_failed`, `install_failed`, `internal`. The files live in `<data>/updates/` (`state.json`, `run.sh`, `install.log`, the `.qpkg` until it is installed); the check's result in `<data>/state/app.json`.
+- `install` hands over to `<data>/updates/run.sh`, started detached (`setsid`) with the update's lock on descriptor 9; the installer (`sh <package>`) and the restart (`Homebridge.sh start`) run with that descriptor closed, so a server they start never holds the lock. The script runs from `/` with `umask 022`, without `TMPDIR`, and appends everything to `install.log`. The worker exits at once and the job stays `running`. The first request that finds the new version answering closes it `succeeded` (the installer's output lines added to the log); when the script has ended and the old version still answers, or after an hour, the job ends `failed` with `install_failed`. While the package is replaced, `/Homebridge/api` answers 404 or not at all for a few seconds: the UI keeps polling the job and does not refresh anything else meanwhile.
+- `HBMGR_APP_RELEASES` names a file that replaces GitHub's release list, and `HBMGR_APP_DRY_RUN=1` makes `run.sh` log the installer's command instead of running it (tests; the download from GitHub still happens).
 - `hbmgr check-updates` (shell only) checks every image in the foreground and refreshes `state/updates.json`; nothing schedules it.
 - Msg arguments are strings, except counts and codes, which are numbers (`{done}`, `{count}`, `{received}`, `{total}`, `{seconds}`, `{code}`). `{error}` carries Docker's or the system's own English text, untranslated.
 - Text that the list in "Localisation" does not cover gets a Msg beside the existing English string: `session.docker.error_msg` (with `docker.error`), `update.error_msg` of an Instance and `images[].error_msg` of `GET /updates` (with `error`). Each is a Msg or `null`.

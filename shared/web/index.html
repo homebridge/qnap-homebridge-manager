@@ -15,6 +15,7 @@
 	<script src="js/ui.js" defer></script>
 	<script src="js/house.js" defer></script>
 	<script src="js/jobs.js" defer></script>
+	<script src="js/appupdate.js" defer></script>
 	<script src="js/folders.js" defer></script>
 	<script src="js/specform.js" defer></script>
 	<script src="js/wizard.js" defer></script>
@@ -31,6 +32,7 @@
 			<span class="brand-name">Homebridge</span>
 		</a>
 		<div class="topbar-tools" id="topbarTools" hidden>
+			<button type="button" class="app-tag" id="appUpdate" hidden></button>
 			<div class="update-state" id="updateState" aria-live="polite"></div>
 			<button type="button" class="btn btn-quiet btn-sm" id="checkUpdates"></button>
 			<button type="button" class="icon-btn" id="openSettings"></button>
@@ -39,6 +41,7 @@
 	</header>
 
 	<main id="main" class="main" tabindex="-1"></main>
+	<footer class="app-foot" id="appFoot" hidden></footer>
 
 	<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 </body>

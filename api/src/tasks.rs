@@ -107,7 +107,7 @@ fn failed(code: &str, msg: Msg) -> Fin {
 }
 
 /// Runs the job in `ctx` to its end.
-pub fn run(ctx: &mut jobs::Ctx) {
+pub fn run(ctx: &mut jobs::Ctx, lock: &jobs::Lock) {
     let docker = Docker::from_env();
     let kind = ctx.file.job.kind.clone();
     ctx.log(msg!("Task started"));
@@ -116,6 +116,11 @@ pub fn run(ctx: &mut jobs::Ctx) {
         "rollback" => rollback(ctx, &docker),
         "remove" => remove(ctx, &docker),
         "check_updates" => check_updates(ctx, &docker),
+        "app_update" => match crate::appupdate::run(ctx, lock.fd()) {
+            Some((status, result, error)) => Fin { status, result, error },
+            // The installer has taken over; `appupdate::settle` closes the job.
+            None => return,
+        },
         _ => failed("internal", msg!("This kind of task is not known")),
     };
     if let Some(e) = &fin.error
@@ -630,7 +635,7 @@ pub fn worker(id: &str) -> i32 {
         eprintln!("hbmgr: job {id} is not running");
         return 1;
     }
-    let Some(_lock) = jobs::worker_lock(&store, &jf.lock) else {
+    let Some(lock) = jobs::worker_lock(&store, &jf.lock) else {
         eprintln!("hbmgr: job {id}: lock {} is not ours", jf.lock);
         let mut ctx = jobs::Ctx::new(&store, jf);
         ctx.finish(
@@ -641,7 +646,7 @@ pub fn worker(id: &str) -> i32 {
         return 1;
     };
     let mut ctx = jobs::Ctx::new(&store, jf);
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut ctx)));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut ctx, &lock)));
     if r.is_err() {
         let error = msg!("The background task ran into an unexpected error");
         ctx.log(error.clone());

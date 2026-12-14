@@ -31,6 +31,9 @@ easiest way to flip them while looking at the UI):
     empty      first run: no instances, four containers to import
     bare       first run with nothing to import either
     many       a dozen instances, long names included
+    appnone    GitHub has no newer version of the app
+    appcheckfail  the app's update check cannot reach GitHub
+    appfail    updating the app fails at "install" (the old version stays)
 
 Behaviour worth knowing when testing by hand:
     - an image whose name contains "missing" fails to pull;
@@ -38,6 +41,9 @@ Behaviour worth knowing when testing by hand:
       so the job rolls back (or fails when there was nothing to roll back to);
     - 192.168.10.20 and 192.168.10.21 answer on the LAN (ip_in_use, by "lan");
     - the IP check takes one to three seconds, like the real one;
+    - the app (version APP_VERSION) finds 1.3.0 on GitHub; installing it
+      takes about 12 s, and for a few seconds of it every API call answers
+      404, as while the real package restarts;
     - domains: 1f.example.com points at its Homebridge, garage.example.com
       at the wrong address, anything under .home.arpa at whatever address is
       asked about, and every other name does not resolve.
@@ -281,6 +287,7 @@ class State:
                     "2f.example.com": ["192.168.10.8"], "nas.example.com": ["192.168.11.1"]}
         self.lan = {"192.168.10.20": "a4:83:e7:12:34:56", "192.168.10.21": "dc:a6:32:0b:7c:11",
                     "192.168.50.30": "b8:27:eb:44:aa:01"}
+        self.app = app_fixture()
         self.populate(variant)
 
     # -- fixtures
@@ -628,6 +635,134 @@ class State:
 STATE = None
 
 
+
+# ---------------------------------------------------------------- the app's own updates
+
+APP_VERSION = "1.2.0"
+APP_REPO = "homebridge/qnap-homebridge-manager"
+APP_RELEASES = "https://github.com/%s/releases" % APP_REPO
+
+
+def app_release(version, published, notes):
+    name = "Homebridge_%s_x86_64.qpkg" % version
+    return {"version": version, "tag": "v" + version, "title": "QNAP Homebridge Manager " + version,
+            "published_at": published, "notes": notes, "url": "%s/tag/v%s" % (APP_RELEASES, version),
+            "asset": {"name": name, "url": "%s/download/v%s/%s" % (APP_RELEASES, version, name),
+                      "size": 1013760, "sha256": rand_hex(64)}}
+
+
+APP_NOTES_NEXT = """A smaller release that makes upgrades tidier.
+
+## What's new
+
+- **Faster checks.** Image updates are compared in parallel, so the street is up to date sooner.
+- The log of a task can be **copied in one click**.
+- Fixed: a domain with a trailing dot was refused.
+
+## Checksums
+
+```
+SHA-256 0f3c…  Homebridge_1.3.0_x86_64.qpkg
+```
+
+---
+
+### 繁體中文
+
+- 檢查映像更新改為同時進行，街景更快更新。
+- 工作紀錄可以**一鍵複製**。
+- 修正：結尾有句點的域名會被拒絕。
+
+### 日本語
+
+- イメージの更新確認を並行して行うようになりました。
+- タスクのログを**ワンクリックでコピー**できます。
+- 修正：末尾にドットがあるドメインが拒否されていました。
+"""
+
+APP_NOTES_CURRENT = """The app updates itself: when a new version is out, a tag appears in the header.
+
+## What's new
+
+- **Update the app from the app.** It is downloaded from GitHub and installed only if its SHA-256 matches the release.
+- Unused images are removed after every container task.
+"""
+
+
+def app_fixture():
+    return {"version": APP_VERSION, "checked_at": None, "skip": None, "last": None, "error_msg": None,
+            "latest": None, "current": None, "down": None, "job": None}
+
+
+def app_view(state):
+    a = state.app
+    latest = a["latest"]
+    newer = bool(latest and tuple(map(int, latest["version"].split("."))) > tuple(map(int, a["version"].split("."))))
+    job = state.jobs.get(a["job"]) if a["job"] else None
+    current = a["current"] if a["current"] and a["current"]["version"] == a["version"] else None
+    return {"version": a["version"], "repo": APP_REPO, "releases_url": APP_RELEASES, "checked_at": iso(a["checked_at"]),
+            "available": newer, "skipped": bool(newer and a["skip"] == latest["version"]),
+            "latest": copy.deepcopy(latest), "current": copy.deepcopy(current),
+            "error": english(a["error_msg"]) if a["error_msg"] else None, "error_msg": a["error_msg"],
+            "last": copy.deepcopy(a["last"]), "job_id": job.id if job and not job.finished else None}
+
+
+def app_check(state):
+    a = state.app
+    a["checked_at"] = now()
+    if MODE.get("appcheckfail"):
+        a["error_msg"] = M("Could not reach GitHub: {error}", error="cannot connect to api.github.com: Connection timed out (os error 110)")
+        return app_view(state)
+    a["error_msg"] = None
+    cur = app_release(a["version"], "2026-12-14T09:00:00Z", APP_NOTES_CURRENT)
+    a["current"] = cur
+    a["latest"] = cur if MODE.get("appnone") else app_release("1.3.0", iso(ago(days=2)), APP_NOTES_NEXT)
+    return app_view(state)
+
+
+def app_install(state, version):
+    a = state.app
+    view = app_view(state)
+    if not view["available"] or a["latest"]["version"] != version:
+        raise ApiError(409, "conflict", M("This version is not available. Check for updates again."))
+    running = [j for j in state.jobs.values() if not j.finished and j.kind != "check_updates"]
+    if any(j.kind == "app_update" for j in running):
+        job = [j for j in running if j.kind == "app_update"][0]
+        raise ApiError(409, "busy", M("The app is being updated. Try again when the update has finished."), details={"job_id": job.id})
+    if running:
+        raise ApiError(409, "busy", M("Wait until the running tasks have finished, then update the app."), details={"job_id": running[0].id})
+    frm = a["version"]
+    sha = a["latest"]["asset"]["sha256"]
+    steps = [
+        {"key": "download", "label": M("Download the new version"), "dur": 4.0, "kind": "appdl", "version": version},
+        {"key": "verify", "label": M("Check the download"), "dur": 1.0, "version": version, "sha256": sha},
+        {"key": "install", "label": M("Install and restart the app"), "dur": 7.0, "version": version, "from": frm},
+    ]
+
+    def done():
+        a["version"] = version
+        a["last"] = {"from": frm, "to": version, "ok": True, "at": iso(now()), "job_id": job.id}
+        a["job"] = None
+        return {"from": frm, "to": version, "version": version}
+
+    def failed(final):
+        a["last"] = {"from": frm, "to": version, "ok": False, "at": iso(now()), "job_id": job.id}
+        a["job"] = None
+
+    fail = MODE.get("appfail")
+    job = Job(state, "app_update", None, steps, on_success=done, on_failure=failed,
+              fail_at="install" if fail else None, result={"from": frm, "to": version},
+              fail_message=M("The update to version {version} did not finish. Version {current} is still installed.", version=version, current=frm))
+    a["job"] = job.id
+    # While the package is replaced, the page's requests go nowhere (Apache has no alias for a moment).
+    a["down"] = (job.t0 + 5.0 + 1.2, job.t0 + 5.0 + (3.4 if fail else 6.2))
+    return {"job_id": job.id}
+
+
+def app_down(state):
+    d = state.app.get("down")
+    return bool(d and d[0] <= now() < d[1])
+
 # ---------------------------------------------------------------- jobs
 
 class Job:
@@ -704,7 +839,7 @@ class Job:
                 add((a, M("Stopping the current container…")))
             elif key == "create":
                 add((b, M("Created the new container {id}", id=rand_hex(12))))
-            elif key == "verify":
+            elif key == "verify" and self.kind != "app_update":
                 add((a, M("Watching the container for {seconds} seconds to make sure it keeps running…", seconds=10)))
             elif key == "check":
                 refs = s.get("images", [])
@@ -714,6 +849,20 @@ class Job:
                 add((b, M("Removed the container {name}", name=self.instance or "")))
             elif key == "backup":
                 add((b, M("Removed the backup container")))
+            elif key == "download" and self.kind == "app_update":
+                add((a, M("Downloading version {version}…", version=s["version"])))
+                add((b, M("Downloaded version {version}", version=s["version"])))
+            elif key == "verify" and self.kind == "app_update":
+                add((b, M("The download matches the release (SHA-256 {sha256})", sha256=s["sha256"])))
+            elif key == "install":
+                add((a, M("Installing version {version}. The app restarts, and this page reconnects by itself.", version=s["version"])))
+                stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(self.t0 + a))
+                add((b - 0.2, "|%s update %s -> %s" % (stamp, s["from"], s["version"])))
+                add((b - 0.19, "|Install QNAP package on TS-NASX86..."))
+                add((b - 0.18, "|./"))
+                add((b - 0.17, "|%s installer finished (status %d)" % (stamp, 1 if self.fail_at == "install" else 10)))
+                if self.fail_at != "install":
+                    add((b - 0.1, M("Version {version} is installed", version=s["version"])))
             elif key == "cleanup":
                 for i, label in enumerate(s.get("removed", [])):
                     add((a + 0.1 * (i + 1), M("Removed the unused image {image}", image=label)))
@@ -779,6 +928,11 @@ class Job:
                                 "detail": M("Downloaded {done} of {count} layers ({received} MB of {total} MB)",
                                             done=min(layers, int(frac * layers)), count=layers,
                                             received=int(total_mb * frac), total=total_mb)}
+                elif s.get("kind") == "appdl":
+                    frac = max(0.0, min(0.99, (el - a) / (b - a)))
+                    progress = {"percent": int(frac * 100), "detail": M("Downloading version {version}…", version=s["version"])}
+                elif s["key"] == "verify" and self.kind == "app_update":
+                    progress = {"percent": None, "detail": None}
                 elif s["key"] == "verify":
                     left = max(1, int(round(b - el)) * 3)
                     progress = {"percent": None, "detail": M("Watching the container for {seconds} seconds to make sure it keeps running…", seconds=10)}
@@ -810,12 +964,15 @@ class Job:
         offset = max(0, min(int(offset or 0), len(data)))
         out = {
             "id": self.id, "kind": self.kind, "instance": self.instance, "status": status, "steps": steps,
-            "progress": progress, "result": self.result if self.finished and self.final == "succeeded" else None,
+            "progress": progress,
+            "result": self.result if (self.finished and self.final == "succeeded") or self.kind == "app_update" else None,
             "error": None, "started_at": iso(self.t0),
             "finished_at": iso(self.t0 + self.total()) if self.finished else None,
         }
         if self.finished and self.final != "succeeded":
             code = "verify_failed" if self.fail_at == "verify" else ("pull_failed" if self.fail_at == "pull" else "failed")
+            if self.kind == "app_update":
+                code = self.fail_at + "_failed"
             out["error"] = {"code": code, "message": english(self.fail_message), "msg": self.fail_message}
         if with_log:
             out["log"] = data[offset:].decode("utf-8", "ignore")
@@ -1014,7 +1171,7 @@ def api(state, method, path, query, body):
 
     if path == "/session" and method == "GET":
         return {
-            "user": "admin", "version": "1.1.0",
+            "user": "admin", "version": state.app["version"],
             "docker": {"ok": MODE["docker"], "version": "27.1.2-qnap8" if MODE["docker"] else None,
                        "error": None if MODE["docker"] else english(DOCKER_DOWN),
                        "error_msg": None if MODE["docker"] else DOCKER_DOWN},
@@ -1099,6 +1256,29 @@ def api(state, method, path, query, body):
                 jobs = [j for j in jobs if not j.finished]
             return {"jobs": [j.view(with_log=False) for j in jobs[:50]]}
         raise ApiError(404, "not_found", M("There is no such API"))
+
+    if path == "/app" and method == "GET":
+        return app_view(state)
+    if path == "/app/check" and method == "POST":
+        return ("SLEEP", 0.6, lambda: app_check(state))
+    if path == "/app/skip" and method == "POST":
+        v = body.get("version")
+        if v is not None and not (isinstance(v, str) and re.match(r"^\d+\.\d+\.\d+$", v)):
+            raise ApiError(400, "invalid", M("The request has errors"), fields={"version": M("This is not a version number")})
+        state.app["skip"] = v
+        return app_view(state)
+    if path == "/app/install" and method == "POST":
+        v = body.get("version")
+        if not (isinstance(v, str) and re.match(r"^\d+\.\d+\.\d+$", v)):
+            raise ApiError(400, "invalid", M("The request has errors"), fields={"version": M("This is not a version number")})
+        return app_install(state, v)
+    if path.startswith("/app"):
+        raise ApiError(404, "not_found", M("There is no such API"))
+
+    # nothing else starts while the app replaces itself
+    app_job = state.jobs.get(state.app["job"]) if state.app["job"] else None
+    if method != "GET" and app_job and not app_job.finished:
+        raise ApiError(409, "busy", M("The app is being updated. Try again when the update has finished."), details={"job_id": app_job.id})
 
     # everything below talks to Docker
     if not MODE["docker"]:
@@ -1482,7 +1662,8 @@ def apply_switches(value, announce=True):
     global STATE
     for sw in [s.strip() for s in value.split(",") if s.strip()]:
         if sw == "ok":
-            MODE.update(auth="ok", docker=True, slow=False, fail=False, checkfail=False, nobackendcat=False, partialcat=False)
+            MODE.update(auth="ok", docker=True, slow=False, fail=False, checkfail=False, nobackendcat=False, partialcat=False,
+                        appnone=False, appcheckfail=False, appfail=False)
             MODE.pop("qtsdown", None)
         elif sw == "noauth":
             MODE["auth"] = "none"
@@ -1504,6 +1685,9 @@ def apply_switches(value, announce=True):
             MODE["partialcat"] = True
         elif sw == "stale":
             STATE.images.checked_at = ago(days=1)
+            STATE.app["checked_at"] = ago(days=1)
+        elif sw in ("appnone", "appcheckfail", "appfail"):
+            MODE[sw] = True
         elif sw in ("reset", "default", "empty", "bare", "many"):
             STATE = State("default" if sw == "reset" else sw)
         else:
@@ -1639,6 +1823,9 @@ class Handler(BaseHTTPRequestHandler):
     def handle_api(self, method, sub, query):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b""
+        if app_down(STATE):
+            self.send_plain(404, "Not Found")
+            return
         try:
             if MODE["slow"]:
                 time.sleep(0.9)

@@ -16,6 +16,7 @@ macro_rules! msg {
 }
 
 mod api;
+mod appupdate;
 mod auth;
 mod cgi;
 mod cleanup;
@@ -24,6 +25,7 @@ mod docker;
 mod error;
 mod hbinfo;
 mod http;
+mod https;
 mod instance;
 mod jobs;
 mod msg;

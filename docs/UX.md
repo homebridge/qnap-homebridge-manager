@@ -282,6 +282,46 @@ unreachable) stays calm: the header keeps the last successful time and adds
 「這次沒能檢查」 with the reason; per-image failures show in the drawer's image
 section. Copy never implies automatic checking; it says when it last checked.
 
+### Updating the app itself
+
+The package is 「套件」 / 「アプリ」 and its update is 「更新套件」 /
+「アプリをアップデート」: never 升級, which belongs to a Homebridge's image.
+Nothing checks in the background. `GET /app` on page load; when the last check
+is older than 6 hours (or predates an update) the UI sends `POST /app/check`,
+and 「檢查更新」 checks the app too. A newer stable release puts a violet tag in
+the header (「1.3.0 版已推出」, only the number on a phone); a version this
+browser has not heard of gets one toast as well. A skipped version shows no tag.
+
+The tag opens one dialog: the app's mark with a small star, 「目前」 above
+「更新後」 (version numbers and the release date), a green callout that the
+Homebridge keep running (only the app is replaced, in about a minute; the
+containers, work folders and pairing are not touched), the release notes in
+the page's language (the `### 繁體中文` / `### 日本語` part of the notes when
+there is one, else all of them, with 「顯示完整說明」 and a GitHub link), and a
+fine-print line on where it comes from and the SHA-256 check. Buttons:
+「略過這個版本」, 「稍後」, 「立即更新」.
+
+The progress dialog has a ring: the download fills it with a percentage, the
+check shows a shield, installing and restarting turn it into a spinning arc.
+While the app restarts its API is gone for a few seconds: the dialog says
+「套件正在重新啟動…」 and keeps polling, and the page stops its own refresh so
+no offline toast appears. On success the ring turns green with a check and the
+page reloads after a short countdown (「留在這個頁面」 stops it); after the
+reload a toast confirms the new version with 「看看新功能」. On failure the ring
+turns brick, the reason and the log open, the old version is said to be still
+there, and 「重試」 is offered. Closing the dialog never stops the update: the
+header tag becomes 「正在更新套件…」 and opens it again.
+
+Preferences end with an About card, below the Docker version and the user: the
+mark, the name and version, the state
+(latest / available / skipped / could not check, with the reason), when it last
+checked, 「立即檢查」, 「更新…」 when there is something, and links to the notes
+of this version and to every release on GitHub.
+
+The page footer always shows the app's name and version (「QNAP Homebridge
+Manager · 1.2.0 版」), with a link to the offer while a newer one is waiting.
+Opening the page during an update opens the progress dialog at once.
+
 ### Domain
 
 The domain field checks DNS with `POST /check/domain` (debounced, with the
@@ -433,6 +473,7 @@ menus, toasts).
 | Rows editor | `specform.js` | mounts and env |
 | Folder picker | `folders.js` | breadcrumbs, open by tapping, 「使用這個資料夾」 picks where you are, 「新增資料夾」 inline |
 | Job panel and dialog | `jobs.js` | one poller per job shared by all views |
+| App update | `appupdate.js` | header tag, offer with release notes (a little Markdown, built as DOM), progress ring across the restart, About in Preferences |
 | Wizard | `wizard.js` | create and take over |
 | Drawer | `drawer.js` | tabs, instant vs rebuild groups, apply bar |
 | Whole-page state | `app.js` | house + message + 「重試」 |
@@ -570,6 +611,10 @@ because Han unification would otherwise set Japanese text in a Chinese face.
 | recreate | 重建 | 再作成 |
 | upgrade / update | 升級 / 更新、新版 | アップグレード / アップデート |
 | check for updates | 檢查更新 | 更新を確認 |
+| this app (the package) | 套件 | アプリ |
+| update the app | 更新套件 | アプリをアップデート |
+| skip this version | 略過這個版本 | このバージョンをスキップ |
+| what's new | 新功能 | 新機能 |
 | backup | 備份 | バックアップ |
 | go back to the backup (roll back) | 換回備份 | バックアップに戻す（元に戻す） |
 | stop managing | 移出管理 | 管理から外す |

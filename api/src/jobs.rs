@@ -24,6 +24,8 @@ const KEEP_SECS: i64 = 7 * 86_400;
 const LOG_CHUNK: u64 = 256 * 1024;
 /// The lock key of the update check (instances use their lower-case name).
 pub const UPDATES_KEY: &str = "_updates";
+/// The lock key of an update of the app itself: while it is held, no other job starts.
+pub const APP_KEY: &str = "_app";
 const LOCK_FD_ENV: &str = "HBMGR_LOCK_FD";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -122,6 +124,11 @@ pub fn steps_of(kind: &str) -> Vec<Step> {
             ("cleanup", msg!("Remove unused images")),
         ],
         "check_updates" => vec![("check", msg!("Check for image updates"))],
+        "app_update" => vec![
+            ("download", msg!("Download the new version")),
+            ("verify", msg!("Check the download")),
+            ("install", msg!("Install and restart the app")),
+        ],
         _ => Vec::new(),
     };
     list.into_iter().map(|(k, label)| Step { key: k.to_string(), label, status: "pending".into() }).collect()
@@ -230,7 +237,7 @@ pub fn load(store: &Store, id: &str) -> Option<JobFile> {
     serde_json::from_slice(&fs::read(job_path(store, id)).ok()?).ok()
 }
 
-fn save(store: &Store, jf: &JobFile) -> std::io::Result<()> {
+pub(crate) fn save(store: &Store, jf: &JobFile) -> std::io::Result<()> {
     write_atomic(&job_path(store, &jf.job.id), &serde_json::to_vec_pretty(jf).unwrap_or_default(), 0o600)
 }
 
@@ -343,6 +350,14 @@ fn new_id() -> String {
 
 /// Starts a job: writes its file and starts the detached worker, which takes over `lock`. Returns the job id at once.
 pub fn launch(store: &Store, mut lock: Lock, kind: &str, instance: Option<&str>, params: Value) -> Result<String, ApiError> {
+    // The app's own update replaces this program: nothing else starts meanwhile (an installer that hung, whose job
+    // `appupdate::settle` has closed, no longer counts).
+    if kind != "app_update"
+        && let Some(id) = holder(store, APP_KEY)
+        && load(store, &id).is_some_and(|j| j.job.status == "running")
+    {
+        return Err(ApiError::busy(Some(&id)).with_msg(msg!("The app is being updated. Try again when the update has finished.")));
+    }
     prune(store);
     let id = new_id();
     // The holder is written before the job file, so a reader never sees the new job with someone else's lock.
@@ -390,7 +405,7 @@ fn spawn_worker(store: &Store, lock: &Lock, id: &str) -> std::io::Result<()> {
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         .env("HBMGR_DATA", &store.root)
         .env(LOCK_FD_ENV, lock_fd.to_string());
-    for k in ["HBMGR_DOCKER_SOCK", "HBMGR_CS_DOCKER_SOCK", "HBMGR_QNETWORK_TOOL"] {
+    for k in ["HBMGR_DOCKER_SOCK", "HBMGR_CS_DOCKER_SOCK", "HBMGR_QNETWORK_TOOL"].into_iter().chain(crate::appupdate::ENV_PASSED) {
         if let Some(v) = std::env::var_os(k) {
             cmd.env(k, v);
         }

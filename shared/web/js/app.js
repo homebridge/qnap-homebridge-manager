@@ -21,7 +21,8 @@
 	// ---------- data ----------
 
 	async function refresh(withDiscover) {
-		if (stopped) {
+		// While the app itself is being replaced its API comes and goes: the update's dialog says so instead.
+		if (stopped || HB.appUpdate.installing()) {
 			return;
 		}
 		if (refreshing) {
@@ -107,7 +108,7 @@
 
 	document.addEventListener('hb:job-finished', async (e) => {
 		const job = e.detail;
-		if (job.kind === 'check_updates') {
+		if (job.kind === 'check_updates' || job.kind === 'app_update') {
 			return;
 		}
 		const before = job.instance ? HB.findInstance(job.instance) : null;
@@ -179,6 +180,9 @@
 		paintUpdates();
 		let jobId;
 		try {
+			if (manual) {
+				HB.appUpdate.check(true);
+			}
 			jobId = (await HB.api.post('/updates/check')).job_id;
 		} catch (err) {
 			upd.checking = false;
@@ -240,7 +244,7 @@
 		const last = HB.parseTime(upd.checkedAt);
 		if (running) {
 			checkResume(running.id);
-		} else if (last === null || Date.now() - last > STALE_MS) {
+		} else if (!(activeJobs || []).some((j) => j.kind === 'app_update') && (last === null || Date.now() - last > STALE_MS)) {
 			checkUpdates(false);
 		}
 	}
@@ -281,6 +285,9 @@
 			size: 'md',
 			body: [],
 			onClose: () => {
+				if (prefs && prefs.about) {
+					prefs.about.detach();
+				}
 				prefs = null;
 			},
 			actions: [],
@@ -308,6 +315,13 @@
 		});
 		const mounts = HB.specform.mountsEditor(state.mounts, { pathPrefix: 'default_mounts', addLabel: t('Add a default folder') });
 		const s = HB.session || {};
+		const about = HB.appUpdate.aboutSection();
+		if (prefs) {
+			if (prefs.about) {
+				prefs.about.detach();
+			}
+			prefs.about = about;
+		}
 		const form = h('div', { class: 'form-stack' }, [
 			HB.field({ label: t('Language'), control: langSel, help: langHelp }),
 			HB.field({ label: t('Default image for a new Homebridge'), path: 'default_image', control: image, help: t('Filled in when you add a Homebridge. Usually homebridge/homebridge:latest.') }),
@@ -318,10 +332,11 @@
 				h('p', { class: 'field-error', hidden: true }),
 			]),
 			h('dl', { class: 'facts facts-compact' }, [
-				h('dt', { text: t('Package version') }), h('dd', { text: s.version || '—' }),
 				h('dt', { text: t('Docker') }), h('dd', { text: (s.docker && s.docker.version) || '—' }),
 				h('dt', { text: t('Signed in as') }), h('dd', { text: s.user || '—' }),
 			]),
+			// Last, so the version is what the dialog ends with.
+			about.el,
 		]);
 		HB.clear(ctl.body);
 		ctl.body.appendChild(form);
@@ -467,6 +482,7 @@
 		}
 		HB.street.relang();
 		HB.drawer.relang();
+		HB.appUpdate.relang();
 		if (prefs) {
 			prefs.render();
 			const sel = prefs.ctl.body.querySelector('select');
@@ -546,6 +562,7 @@
 		HB.street.render();
 		paintUpdates();
 		initUpdates(active);
+		HB.appUpdate.init();
 		every(REFRESH_MS, () => refresh());
 		every(30000, paintUpdates);
 		route();
@@ -557,6 +574,7 @@
 		const settingsBtn = document.getElementById('openSettings');
 		settingsBtn.appendChild(icon('sliders'));
 		settingsBtn.addEventListener('click', openSettings);
+		HB.appUpdate.setSettingsOpener(openSettings);
 		paintChrome();
 		start();
 	}

@@ -56,6 +56,11 @@ impl ApiError {
         Self::new(500, "internal", msg)
     }
 
+    pub fn with_msg(mut self, msg: Msg) -> Self {
+        self.msg = msg;
+        self
+    }
+
     pub fn with_details(mut self, details: Value) -> Self {
         self.details = Some(Box::new(details));
         self

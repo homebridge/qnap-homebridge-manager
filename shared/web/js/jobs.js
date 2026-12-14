@@ -493,7 +493,10 @@
 			return r.job_id;
 		} catch (err) {
 			if (err.code === 'busy' && err.details && err.details.job_id) {
-				HB.toast(HB.errorText(err), 'warn', { action: { label: HB.t('Show progress'), onClick: () => openDialog(err.details.job_id, opts) } });
+				const other = err.details.job_id;
+				// While the app updates itself, its own dialog shows the progress.
+				const show = HB.appUpdate && HB.appUpdate.owns(other) ? () => HB.appUpdate.openProgress(other) : () => openDialog(other, opts);
+				HB.toast(HB.errorText(err), 'warn', { action: { label: HB.t('Show progress'), onClick: show } });
 				return null;
 			}
 			HB.fail(err);

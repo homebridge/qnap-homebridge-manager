@@ -12,6 +12,7 @@ API 契約見 `docs/API.md`，介面設計見 `docs/UX.md`。
 | 每個容器獨立，可設定網路（指定 IP / DHCP） | Container Station 的 `qnet` 驅動，每個實例一個 LAN IP 與固定 MAC |
 | 自訂掛載目錄與工作目錄 | 工作目錄掛到容器的 `/homebridge`，另可加任意數量的掛載 |
 | 映像有更新時從介面升級 | 比對 registry 與本機的 digest；升級＝拉取＋重建，舊容器保留為備份可還原 |
+| 套件本身的更新 | 開啟頁面時向 GitHub 查詢穩定版；頂列出現新版標籤，一鍵下載、核對 SHA-256 後安裝，頁面在套件重新啟動後自動重新連線 |
 | 從設定頁面開啟該 Homebridge 的網頁 | 每棟小屋的「開啟」按鈕；網址由域名（或 IP）＋ Homebridge UI 自己的連接埠與 SSL 設定組成 |
 | 設定該 Homebridge 綁定的域名 | 規格的 `domain` 欄位；用於開啟網頁與預設主機名稱，並檢查 DNS 是否指向該容器 |
 | 既有容器遷移到 QPKG 管理 | 「匯入現有容器」精靈：讀取既有容器設定預填表單，接管時保留名稱、IP、MAC |
@@ -60,14 +61,17 @@ Docker Engine API（HTTP over Unix socket）
 
 - **兩個 daemon**：容器清單合併兩邊（system-docker 在前）；依容器 ID 的操作先找 system-docker，沒有這個容器才轉給主 daemon，所以重建／回復的流程不用分辨容器在哪一邊。建立容器、拉映像、建網路只在 system-docker。主 daemon 上受本套件管理的容器（舊版建立的）標示為待套用，套用或升級時搬到 system-docker。
 - **清除映像**：system-docker 沒有介面能清映像。每個會移除容器或下載映像的工作（建立、套用、升級、換回備份、移除）不論成功、失敗或已還原都會清一次，「刪除備份」也會：刪掉沒有任何容器在用、而且是本套件的映像或映像名稱（細節見下方「清除映像」）。不碰其他套件的、不 prune、不 force。
+- **套件自我更新**（`appupdate.rs`、`https.rs`）：開啟頁面時（上次檢查超過 6 小時）或按「檢查更新」時，`hbmgr` 自己用 HTTPS 讀 GitHub 的版本清單（`homebridge/qnap-homebridge-manager`，只算穩定版），不在背景排程。安裝是一個 `app_update` 工作：下載 → 核對（大小、GitHub 公布的 SHA-256、QPKG 檔尾的名稱與版本）→ 交給分離執行的 `data/updates/run.sh` 跑安裝程式並重新發佈介面。版本沒有另外簽章：信任來自 HTTPS（只連 `github.com`、`api.github.com`、`*.githubusercontent.com`）、固定的 repo 與下載網址、GitHub 的 SHA-256 與檔尾。安裝期間其他工作一律回 `busy`；新版本回應後的第一個請求把工作標成成功，舊版本還在而腳本已結束（或超過一小時）就標成失敗。容器不受影響。
 
-- **一個執行檔**：`hbmgr`。依賴只有 `serde`、`serde_json`、`libc`（必要時加雜湊）；Docker API 用自己寫的 HTTP/1.1 over Unix socket 用戶端（含 chunked 解碼）。不透過 shell、不呼叫 docker CLI。
+- **一個執行檔**：`hbmgr`。依賴只有 `serde`、`serde_json`、`libc`、`sha2`，以及套件自我更新用的 TLS：`rustls`（ring）與 `webpki-roots`（Mozilla 根憑證編進執行檔）；Docker API 用自己寫的 HTTP/1.1 over Unix socket 用戶端（含 chunked 解碼），連 GitHub 也用同一個 HTTP 實作跑在 TLS 上。不透過 shell、不呼叫 docker CLI 或 curl，沒有 async runtime 或 HTTP crate。
 - **容器生命週期不綁 QPKG 服務**：容器用 Docker 的 restart policy 自己啟動。`Homebridge.sh start/stop` 只管介面（Apache 設定、圖示），不寫 crontab，QPKG 升級或停用不會中斷 HomeKit。移除套件也不動容器與工作目錄。
 - **以標籤識別受管容器**：`hbmgr.instance=<name>`、`hbmgr.spec=<規格雜湊>`。名稱一律完整比對（`docker ps --filter name=` 是子字串比對，不可用）。
 - **資料**在 `<Install_Path>/data/`（不在套件內，升級保留）：
   - `instances/<name>.json`：實例規格
   - `jobs/<id>.json`、`jobs/<id>.log`：背景工作狀態與紀錄
   - `state/updates.json`：更新檢查結果快取
+  - `state/app.json`：套件新版本的檢查結果、略過的版本、上次更新的結果
+  - `updates/`：套件更新的下載檔、`run.sh`、`install.log`
   - `settings.json`：預設映像、預設掛載
   - `run/`：鎖、工作階段快取
 
@@ -235,6 +239,7 @@ sh build/Homebridge_<ver>_x86_64.qpkg   # 安裝
 - [x] 接管主 daemon 上的容器 → 搬到 system-docker；換回備份（回到主 daemon、restart policy 復原）；再接管（system-docker 上的舊備份被移除）
 - [x] 位址檢查涵蓋兩個 daemon 的容器
 - [x] 升級後清除：只刪沒有標籤、沒人用的 Homebridge 映像；備份還在用的保留；其他套件的映像不受影響
+- [ ] 套件自我更新：頂列標籤、更新說明、下載與核對、重新啟動後自動重新連線並重新整理；失敗時維持原版本
 - [ ] QPKG 停用、啟用、升級：容器不中斷
 - [ ] NAS 重開機：容器自行啟動，備份容器不會啟動
 - [ ] 移除 QPKG：容器與工作目錄都還在

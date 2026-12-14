@@ -19,12 +19,13 @@ The app's interface is in Traditional Chinese and Japanese.
 - **Open and name it.** One click opens each Homebridge's own web page, using its port and HTTPS setting. You can bind a domain name, and the app checks where it resolves. The app never edits your DNS.
 - **See what it is doing.** Each Homebridge shows its container log and resource use. Upgrades and changes run in the background and show every step as it happens.
 - **It stays out of HomeKit's way.** The containers run on Docker's restart policy, not as part of the app. Stopping, upgrading or removing the app does not stop any Homebridge.
+- **It updates itself.** When a new version of the app is out, a tag in the header shows it with its release notes. One click downloads it from this repository's releases, checks it against the SHA-256 that GitHub lists, installs it and reloads the page. The Homebridge containers keep running meanwhile.
 
 ## Requirements
 
 - A QNAP NAS with an x86_64 CPU running QTS 5. Tested on QTS 5.2.11.
 - Container Station, with its `system-docker` (`/var/run/system-docker.sock`) and the `qnet` network driver. Tested with Container Station 3.1.2 (Docker 27.1.2).
-- Internet access, to pull the Homebridge image from Docker Hub.
+- Internet access, to pull the Homebridge image from Docker Hub and to find new versions of the app on GitHub.
 - A QTS administrator account. Only administrators can open the app.
 
 ## Installation
@@ -46,13 +47,14 @@ To check a download, compare it with the `.md5` file from the same release:
 md5sum Homebridge_<version>_x86_64.qpkg
 ```
 
-Installing a newer version over an older one keeps your settings and leaves running containers alone.
+Installing a newer version over an older one keeps your settings and leaves running containers alone. From version 1.2.0 on, the app offers new versions itself (see below), so this is needed only once.
 
 ## Using it
 
 - **Add Homebridge.** Click the empty lot at the end of the street. Four steps: name, network, folders, then confirm. The app pulls the image, creates the container and starts it.
 - **Take over.** Homebridge containers that are not managed yet stand grey on the street. Click **Take over**, check the prefilled settings and confirm. Homebridge restarts once, for about a minute.
 - **Change settings.** The display name, sign (emoji), roof colour and domain apply at once; the container name cannot be changed. Changes to the address, folders or image are saved first. **Apply and recreate** rebuilds the container from them, and the previous container becomes the backup.
+- **Update the app.** When a new version is out, a violet tag appears in the header. It shows what is new; **Update now** downloads the package from GitHub, installs it only if its SHA-256 matches the release, restarts the app and reloads the page. **Preferences** shows the version and checks again on request. Only stable releases are offered.
 - **Upgrade.** Click the parcel on the doorstep. The image `oznu/homebridge` is no longer maintained, so for it the upgrade offers `homebridge/homebridge:latest`. Data and pairing stay in the work folder.
 - **Roll back.** The detail drawer switches back to the backup container.
 - **Remove.** Choose either **Stop managing** (the container keeps running and can be taken over again) or **Remove container** (the container and its backup are deleted). Your folders are never deleted.
@@ -61,7 +63,7 @@ Installing a newer version over an older one keeps your settings and leaves runn
 
 - **The containers are hidden in Container Station.** To see them, use this app. If you uninstall the app, the containers keep running. Install it again and they show up to be taken over.
 - **Container Station holds the containers.** Reinstalling or resetting Container Station can remove the containers on `system-docker`. Your work folders are not affected: create the Homebridge again with the same work folder and address, and pairing is kept.
-- **Nothing runs in the background.** The app checks for updates only when its page is open, or when you ask it to.
+- **Nothing runs in the background.** The app checks for updates (of the Homebridge images, and of itself on GitHub) only when its page is open, or when you ask it to.
 - **It is an administrator tool.** It can mount any shared folder into a container, so it is as powerful as an administrator account. Every request checks the QTS session and requires an administrator. Mount sources must lie under `/share`; system and app folders there, such as `.qpkg` and `@Recycle`, are refused.
 
 ## How it works
@@ -143,6 +145,8 @@ Every string a person sees is an English sentence used as the key into a catalog
    ```sh
    gh release create v<version> build/Homebridge_<version>_x86_64.qpkg build/Homebridge_<version>_x86_64.qpkg.md5
    ```
+
+   The app offers a release to existing installs only when it is published (not a draft or a prerelease), its tag is `v<x.y.z>` and its asset is named exactly `Homebridge_<version>_x86_64.qpkg`; it checks the download against the SHA-256 that GitHub records for the asset. Release notes can carry a `### 繁體中文` and a `### 日本語` part after a `---` rule: the app shows the part in its own language.
 
 ## License
 

@@ -8,7 +8,7 @@ use crate::msg::Msg;
 use crate::net::{self, Interface, IpUser};
 use crate::spec::{self, Spec};
 use crate::store::{Record, Settings, Store};
-use crate::{discover, paths, sys, tasks, util};
+use crate::{appupdate, discover, paths, sys, tasks, util};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -55,6 +55,16 @@ pub fn route(req: &Req, store: &Store, user: &str) -> Result<Value, ApiError> {
     let m = req.method.as_str();
     let docker = Docker::from_env();
     let d = &docker;
+    // An update of the app that the installer has finished is closed by the first request that comes.
+    appupdate::settle(store);
+    // While the app replaces itself nothing else changes: a request could otherwise do half its work before the
+    // job it starts is refused, or be cut off by the restart.
+    if m != "GET"
+        && s.first() != Some(&"app")
+        && let Some(id) = appupdate::running(store)
+    {
+        return Err(ApiError::busy(Some(&id)).with_msg(msg!("The app is being updated. Try again when the update has finished.")));
+    }
     match (m, s.as_slice()) {
         ("GET", ["session"]) => Ok(session(store, d, user)),
         ("GET", ["instances"]) => list_instances(store, d),
@@ -90,6 +100,22 @@ pub fn route(req: &Req, store: &Store, user: &str) -> Result<Value, ApiError> {
         }
         ("GET", ["settings"]) => Ok(settings_json(&store.settings())),
         ("PUT", ["settings"]) => put_settings(req, store),
+        ("GET", ["app"]) => Ok(appupdate::view(store)),
+        ("POST", ["app", "check"]) => Ok(appupdate::check(store)),
+        ("POST", ["app", "skip"]) => {
+            let b = req.json()?;
+            match &b["version"] {
+                Value::Null => appupdate::skip(store, None),
+                Value::String(v) if appupdate::parse_version(v).is_some() => appupdate::skip(store, Some(v)),
+                _ => Err(ApiError::field("version", msg!("This is not a version number"))),
+            }
+        }
+        ("POST", ["app", "install"]) => {
+            let b = req.json_object()?;
+            let v = b["version"].as_str().filter(|v| appupdate::parse_version(v).is_some());
+            let v = v.ok_or_else(|| ApiError::field("version", msg!("This is not a version number")))?;
+            appupdate::start_install(store, v)
+        }
         _ if known_path(&s) => Err(ApiError::bad_request(msg!("This method is not supported here"))),
         _ => Err(ApiError::not_found(msg!("There is no such API"))),
     }
@@ -112,6 +138,8 @@ fn known_path(s: &[&str]) -> bool {
             | ["jobs"]
             | ["jobs", _]
             | ["settings"]
+            | ["app"]
+            | ["app", "check" | "skip" | "install"]
     )
 }
 

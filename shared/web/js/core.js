@@ -382,6 +382,7 @@
 	HB.JOB_TITLE = {
 		create: HB.N_('Create “{name}”'), apply: HB.N_('Apply and recreate “{name}”'), upgrade: HB.N_('Upgrade “{name}”'),
 		rollback: HB.N_('Restore “{name}” from the backup'), remove: HB.N_('Remove “{name}”'), check_updates: HB.N_('Check for updates'),
+		app_update: HB.N_('Update the app'),
 	};
 	HB.jobTitle = (kind, name) => HB.t(HB.JOB_TITLE[kind] || HB.N_('Progress'), { name });
 
