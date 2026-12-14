@@ -154,7 +154,7 @@ fn mac_taken(mac: &str, list: &[Listed], records: &[Record], excluded: &[String]
 
 /// Names that do not count when an instance's address is checked: itself, its backup and the swap name.
 fn own_names(name: &str) -> Vec<String> {
-    vec![name.to_string(), spec::backup_name(name), format!("{name}.hbmgr-swap")]
+    vec![name.to_string(), spec::backup_name(name), spec::swap_name(name)]
 }
 
 /// MAC addresses that belong to the instance (its spec, its containers): an ARP answer from them is not a conflict.
@@ -355,11 +355,18 @@ fn power(store: &Store, d: &Docker, name: &str, action: &str) -> Result<Value, A
 fn delete_backup(store: &Store, d: &Docker, name: &str) -> Result<Value, ApiError> {
     let mut rec = record_or_404(store, name)?;
     let _lock = jobs::lock_or_busy(store, &instance_key(name))?;
+    let mut released = Vec::new();
     if let Some(b) = d.find(&spec::backup_name(name))? {
+        let release = tasks::release_of(d, &b);
         d.remove(&b.id)?;
+        released.extend(release);
     }
     rec.backup = None;
     store.save_record(&mut rec)?;
+    // The backup's image goes when nothing else uses it (a failure only leaves it for the next cleanup).
+    if !released.is_empty() {
+        tasks::remove_leftovers(store, d, None, &released, &mut |_| {});
+    }
     instance::view_one(store, d, name)
 }
 

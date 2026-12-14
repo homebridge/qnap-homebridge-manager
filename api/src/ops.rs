@@ -275,7 +275,7 @@ pub fn replace(e: &mut dyn Engine, r: &mut dyn Report, name: &str, body: &Value,
 /// policy the backup had before it was replaced.
 pub fn swap_back(e: &mut dyn Engine, r: &mut dyn Report, name: &str, backup_restart: &Restart, verify_secs: u32) -> Outcome {
     let backup = backup_name(name);
-    let swap = format!("{name}.hbmgr-swap");
+    let swap = crate::spec::swap_name(name);
     let (cur, bak) = match (e.find(name), e.find(&backup)) {
         (Ok(c), Ok(Some(b))) => (c, b),
         (Ok(_), Ok(None)) => {

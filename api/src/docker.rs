@@ -257,9 +257,10 @@ impl Docker {
         Ok(self.get("/images/json")?.as_array().cloned().unwrap_or_default())
     }
 
-    /// Removes an image of system-docker by id. Never forced: Docker refuses an image that a container uses.
-    pub fn remove_image(&self, id: &str) -> Result<()> {
-        self.call("DELETE", &format!("/images/{id}"), None).map(drop)
+    /// Removes an image of system-docker by id, or one of its names (`repo:tag`, `repo@digest`; the last name takes
+    /// the image with it). Never forced: Docker refuses an image that a container uses.
+    pub fn remove_image(&self, target: &str) -> Result<()> {
+        self.call("DELETE", &format!("/images/{target}"), None).map(drop)
     }
 
     pub fn create(&self, name: &str, body: &Value) -> Result<String> {

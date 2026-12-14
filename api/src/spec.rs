@@ -58,6 +58,11 @@ pub fn backup_name(name: &str) -> String {
     format!("{name}{BACKUP_SUFFIX}")
 }
 
+/// The temporary name of the current container while a rollback swaps it with the backup.
+pub fn swap_name(name: &str) -> String {
+    format!("{name}.hbmgr-swap")
+}
+
 /// What spec validation needs from outside.
 pub struct Ctx<'a> {
     pub interfaces: &'a [Interface],

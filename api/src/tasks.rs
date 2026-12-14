@@ -1,6 +1,6 @@
 //! What the background worker does for each kind of job.
 
-use crate::docker::Docker;
+use crate::docker::{Docker, Listed};
 use crate::jobs::{self, JobError};
 use crate::msg::Msg;
 use crate::ops::{self, Ctr, Engine, Outcome, Report, RunState};
@@ -209,13 +209,44 @@ fn pull(ctx: &mut jobs::Ctx, docker: &Docker, image: &str) -> Result<(), JobErro
     }
 }
 
-/// create, apply and upgrade: (pull,) replace the container from the spec, keep the old one as the backup.
+/// What a container of system-docker that is about to be removed lets go of: its image and the name it was created
+/// from. `None` for a container of Container Station's own daemon, whose images stay where its UI shows them.
+pub fn release_of(docker: &Docker, c: &Listed) -> Option<cleanup::Released> {
+    if c.in_cs {
+        return None;
+    }
+    let reference =
+        docker.inspect(&c.id).ok().flatten().and_then(|i| i["Config"]["Image"].as_str().map(str::to_string)).unwrap_or_default();
+    Some(cleanup::Released { id: c.image_id.clone(), reference })
+}
+
+/// The container `name` of system-docker, as a release, when there is one.
+fn release_named(docker: &Docker, name: &str) -> Option<cleanup::Released> {
+    docker.find(name).ok().flatten().and_then(|c| release_of(docker, &c))
+}
+
+/// create, apply and upgrade: (pull,) replace the container from the spec, keep the old one as the backup, then remove
+/// the images nothing needs any more.
 fn recreate(ctx: &mut jobs::Ctx, docker: &Docker, kind: &str) -> Fin {
+    let mut released = Vec::new();
+    let (fin, reached_docker) = recreate_steps(ctx, docker, kind, &mut released);
+    if reached_docker {
+        cleanup_step(ctx, docker, &released);
+    } else {
+        ctx.step("cleanup", "skipped");
+    }
+    fin
+}
+
+/// The steps of `recreate` before the cleanup. Returns how the task ends and whether Docker was reached; `released`
+/// collects what the task lets go of.
+fn recreate_steps(ctx: &mut jobs::Ctx, docker: &Docker, kind: &str, released: &mut Vec<cleanup::Released>) -> (Fin, bool) {
     let store: &Store = ctx.store;
-    let Some(name) = ctx.file.job.instance.clone() else { return failed("internal", no_instance()) };
-    let Some(rec) = store.record(&name) else { return failed("not_found", msg!("This instance could not be found")) };
+    let Some(name) = ctx.file.job.instance.clone() else { return (failed("internal", no_instance()), false) };
+    let Some(rec) = store.record(&name) else { return (failed("not_found", msg!("This instance could not be found")), false) };
     let params = ctx.file.params.clone();
     let new_record = params["new_record"].as_bool().unwrap_or(false);
+    // A new instance that fails is not added: its record goes before the cleanup, so its image is not kept for it.
     let give_up = |ctx: &mut jobs::Ctx, fin: Fin| {
         if new_record {
             let _ = ctx.store.delete_record(&name);
@@ -233,16 +264,25 @@ fn recreate(ctx: &mut jobs::Ctx, docker: &Docker, kind: &str) -> Fin {
         spec.image = img.to_string();
     }
 
+    // A taken address is known before anything is downloaded.
+    if spec.network.mode == "static"
+        && let Some(user) = address_taken(docker, &name, &spec.network.ip)
+    {
+        ctx.step("create", "failed");
+        let taken = msg!("The address {ip} is already used by container {name}", ip = &spec.network.ip, name = &user);
+        return (give_up(ctx, failed("conflict", taken)), true);
+    }
+
     // 1. The image.
     ctx.step("pull", "running");
     let had_image = match docker.inspect_image(&spec.image) {
         Ok(i) => i.is_some(),
-        Err(e) => return give_up(ctx, failed("docker_unavailable", e.msg())),
+        Err(e) => return (give_up(ctx, failed("docker_unavailable", e.msg())), false),
     };
     if kind == "upgrade" || !had_image {
         if let Err(e) = pull(ctx, docker, &spec.image) {
             ctx.step("pull", "failed");
-            return give_up(ctx, Fin { status: "failed", result: Value::Null, error: Some(e) });
+            return (give_up(ctx, Fin { status: "failed", result: Value::Null, error: Some(e) }), true);
         }
         updates::note_pulled(store, docker, &spec.image);
         ctx.step("pull", "done");
@@ -251,6 +291,10 @@ fn recreate(ctx: &mut jobs::Ctx, docker: &Docker, kind: &str) -> Fin {
         ctx.step("pull", "skipped");
     }
     let image_id = docker.inspect_image(&spec.image).ok().flatten().and_then(|i| i["Id"].as_str().map(str::to_string)).unwrap_or_default();
+    if !had_image {
+        // Downloaded by this task: it goes again when nothing ends up using it (a new instance that failed).
+        released.push(cleanup::Released { id: image_id.clone(), reference: spec.image.clone() });
+    }
 
     // An upgrade that brought nothing new leaves the container alone (unless it still has to move to system-docker).
     if kind == "upgrade"
@@ -264,15 +308,10 @@ fn recreate(ctx: &mut jobs::Ctx, docker: &Docker, kind: &str) -> Fin {
         for step in ["stop", "create", "start", "verify"] {
             ctx.step(step, "skipped");
         }
-        cleanup_images(ctx, docker, &[]);
-        return Fin { status: "succeeded", result: json!({ "changed": false }), error: None };
+        return (Fin { status: "succeeded", result: json!({ "changed": false }), error: None }, true);
     }
-    // The image of the backup that this replace removes (an upgrade cleans it up when nothing uses it any more).
-    let replaced_backup_image: Vec<String> = if kind == "upgrade" {
-        docker.find(&spec::backup_name(&name)).ok().flatten().filter(|b| !b.in_cs).map(|b| b.image_id).into_iter().collect()
-    } else {
-        Vec::new()
-    };
+    // The replace removes the older backup (also when it fails later on): its image may go afterwards.
+    released.extend(release_named(docker, &spec::backup_name(&name)));
 
     // 2. What the container needs: the work directory, the network, a free address.
     match paths::ensure_workdir(&spec.workdir) {
@@ -280,14 +319,15 @@ fn recreate(ctx: &mut jobs::Ctx, docker: &Docker, kind: &str) -> Fin {
         Ok(false) => {}
         Err(e) => {
             ctx.step("create", "failed");
-            return give_up(ctx, failed("internal", msg!("Could not create the work folder: {error}", error = e.to_string())));
+            let error = msg!("Could not create the work folder: {error}", error = e.to_string());
+            return (give_up(ctx, failed("internal", error)), true);
         }
     }
     let network = match ensure_network(ctx, docker, &spec) {
         Ok(n) => n,
         Err(e) => {
             ctx.step("create", "failed");
-            return give_up(ctx, Fin { status: "failed", result: Value::Null, error: Some(e) });
+            return (give_up(ctx, Fin { status: "failed", result: Value::Null, error: Some(e) }), true);
         }
     };
     if spec.network.mode == "static"
@@ -295,7 +335,7 @@ fn recreate(ctx: &mut jobs::Ctx, docker: &Docker, kind: &str) -> Fin {
     {
         ctx.step("create", "failed");
         let taken = msg!("The address {ip} is already used by container {name}", ip = &spec.network.ip, name = &user);
-        return give_up(ctx, failed("conflict", taken));
+        return (give_up(ctx, failed("conflict", taken)), true);
     }
     if spec.network.mac.is_empty() {
         spec.network.mac = spec::random_mac(&|_| false);
@@ -304,7 +344,7 @@ fn recreate(ctx: &mut jobs::Ctx, docker: &Docker, kind: &str) -> Fin {
     // 3. Replace.
     let body = spec.create_body(&network);
     let mut engine = DockerEngine { d: docker };
-    match ops::replace(&mut engine, ctx, &name, &body, VERIFY_SECS) {
+    let fin = match ops::replace(&mut engine, ctx, &name, &body, VERIFY_SECS) {
         Outcome::Replaced { new_id, previous } => {
             let mut rec = store.record(&name).unwrap_or(rec);
             let old_spec = rec.spec.clone();
@@ -315,43 +355,73 @@ fn recreate(ctx: &mut jobs::Ctx, docker: &Docker, kind: &str) -> Fin {
             if let Err(e) = store.save_record(&mut rec) {
                 ctx.log(msg!("Could not save the instance settings: {error}", error = e.to_string()));
             }
-            if kind == "upgrade" {
-                cleanup_images(ctx, docker, &replaced_backup_image);
-            }
             let short: String = new_id.chars().take(12).collect();
             Fin { status: "succeeded", result: json!({ "changed": true, "container_id": short }), error: None }
         }
         Outcome::RolledBack(e) => give_up(ctx, Fin { status: "rolled_back", result: Value::Null, error: Some(e) }),
         Outcome::Failed(e) => give_up(ctx, Fin { status: "failed", result: Value::Null, error: Some(e) }),
-    }
+    };
+    (fin, true)
 }
 
-/// The last step of an upgrade: removes the Homebridge images on system-docker that nothing uses any more (the rules
-/// are in `cleanup.rs`). `also` are image ids that may go even when they are not Homebridge's (the replaced backup's).
-/// What fails is logged; it never changes how the task ends.
-fn cleanup_images(ctx: &mut jobs::Ctx, docker: &Docker, also: &[String]) {
+/// The last step of every task that may let go of an image (see `remove_leftovers`).
+fn cleanup_step(ctx: &mut jobs::Ctx, docker: &Docker, released: &[cleanup::Released]) {
     ctx.step("cleanup", "running");
-    let (images, list) = match (docker.images(), docker.list_containers()) {
-        (Ok(i), Ok(l)) => (i, l),
-        (Err(e), _) | (_, Err(e)) => {
-            ctx.log(msg!("Could not list the images: {error}", error = e.detail()));
-            ctx.step("cleanup", "done");
+    let store: &Store = ctx.store;
+    let own = ctx.file.job.id.clone();
+    remove_leftovers(store, docker, Some(&own), released, &mut |m| ctx.log(m));
+    ctx.step("cleanup", "done");
+}
+
+/// Removes the images on system-docker that nothing needs any more (the rules are in `cleanup.rs`). The names that
+/// instances use, and those that other running tasks are about to use, are protected; `own_job` is the task that is
+/// cleaning up, `released` what it let go of. What fails goes to `log`; it never changes how a task ends.
+pub fn remove_leftovers(store: &Store, docker: &Docker, own_job: Option<&str>, released: &[cleanup::Released], log: &mut dyn FnMut(Msg)) {
+    let mut protected: HashSet<String> = store.records().iter().map(|r| cleanup::canonical(&r.spec.image)).collect();
+    for jf in jobs::running(store) {
+        if Some(jf.job.id.as_str()) != own_job
+            && let Some(image) = jf.params["image"].as_str().filter(|i| !i.is_empty())
+        {
+            protected.insert(cleanup::canonical(image));
+        }
+    }
+    // Removing a name can leave its image untagged: a second look finds it.
+    let mut tried = HashSet::new();
+    let mut logged = HashSet::new();
+    for pass in 0..2 {
+        let (images, list) = match (docker.images(), docker.list_containers()) {
+            (Ok(i), Ok(l)) => (i, l),
+            (Err(e), _) | (_, Err(e)) => {
+                log(msg!("Could not list the images: {error}", error = e.detail()));
+                return;
+            }
+        };
+        let used: HashSet<String> = list.into_iter().filter(|c| !c.in_cs).map(|c| c.image_id).collect();
+        let gone: Vec<cleanup::Leftover> =
+            cleanup::leftovers(&images, &used, &protected, released).into_iter().filter(|l| tried.insert(l.target.clone())).collect();
+        if gone.is_empty() {
+            if pass == 0 {
+                log(msg!("There are no unused images to remove"));
+            }
             return;
         }
-    };
-    let used: HashSet<String> = list.into_iter().filter(|c| !c.in_cs).map(|c| c.image_id).collect();
-    let gone = cleanup::leftovers(&images, &used, also);
-    if gone.is_empty() {
-        ctx.log(msg!("There are no unused images to remove"));
-    }
-    for image in gone {
-        match docker.remove_image(&image.id) {
-            Ok(()) => ctx.log(msg!("Removed the unused image {image}", image = &image.label)),
-            Err(e) if e.is_not_found() => {}
-            Err(e) => ctx.log(msg!("Could not remove the image {image}: {error}", image = &image.label, error = e.detail())),
+        let mut names_removed = false;
+        for image in gone {
+            match docker.remove_image(&image.target) {
+                Ok(()) => {
+                    names_removed |= !image.target.starts_with("sha256:");
+                    if logged.insert(image.label.clone()) {
+                        log(msg!("Removed the unused image {image}", image = &image.label));
+                    }
+                }
+                Err(e) if e.is_not_found() => {}
+                Err(e) => log(msg!("Could not remove the image {image}: {error}", image = &image.label, error = e.detail())),
+            }
+        }
+        if !names_removed {
+            return;
         }
     }
-    ctx.step("cleanup", "done");
 }
 
 /// The name of a container (other than this instance's own and its backup) configured with or holding `ip`.
@@ -418,8 +488,10 @@ fn rollback(ctx: &mut jobs::Ctx, docker: &Docker) -> Fin {
                 s
             },
         );
+    // A container left under the temporary name by an earlier rollback is removed by this one.
+    let released: Vec<cleanup::Released> = release_named(docker, &spec::swap_name(&name)).into_iter().collect();
     let mut engine = DockerEngine { d: docker };
-    match ops::swap_back(&mut engine, ctx, &name, &restart, VERIFY_SECS) {
+    let fin = match ops::swap_back(&mut engine, ctx, &name, &restart, VERIFY_SECS) {
         Outcome::Replaced { previous, .. } => {
             let mut rec = store.record(&name).unwrap_or(rec);
             let current_spec = rec.spec.clone();
@@ -434,11 +506,25 @@ fn rollback(ctx: &mut jobs::Ctx, docker: &Docker) -> Fin {
         }
         Outcome::RolledBack(e) => Fin { status: "rolled_back", result: Value::Null, error: Some(e) },
         Outcome::Failed(e) => Fin { status: "failed", result: Value::Null, error: Some(e) },
-    }
+    };
+    cleanup_step(ctx, docker, &released);
+    fin
 }
 
-/// remove: the container (when this package created it) and the backup go; the record goes; folders stay.
+/// remove: the container (when this package created it), the backup and what an interrupted rollback left go, then
+/// the record and the images nothing needs any more; folders stay.
 fn remove(ctx: &mut jobs::Ctx, docker: &Docker) -> Fin {
+    let mut released = Vec::new();
+    let fin = remove_containers(ctx, docker, &mut released);
+    if ctx.file.job.instance.is_none() || fin.error.as_ref().is_some_and(|e| e.code == "docker_unavailable") {
+        ctx.step("cleanup", "skipped");
+    } else {
+        cleanup_step(ctx, docker, &released);
+    }
+    fin
+}
+
+fn remove_containers(ctx: &mut jobs::Ctx, docker: &Docker, released: &mut Vec<cleanup::Released>) -> Fin {
     let store: &Store = ctx.store;
     let Some(name) = ctx.file.job.instance.clone() else { return failed("internal", no_instance()) };
     ctx.step("stop", "running");
@@ -458,10 +544,12 @@ fn remove(ctx: &mut jobs::Ctx, docker: &Docker) -> Fin {
             }
             ctx.step("stop", "done");
             ctx.step("remove", "running");
+            let release = release_of(docker, &c);
             if let Err(e) = docker.remove(&c.id) {
                 ctx.step("remove", "failed");
                 return failed("docker_error", msg!("Could not remove the container: {error}", error = e.detail()));
             }
+            released.extend(release);
             ctx.log(msg!("Removed the container {name}", name = &name));
             ctx.step("remove", "done");
         }
@@ -476,17 +564,30 @@ fn remove(ctx: &mut jobs::Ctx, docker: &Docker) -> Fin {
         }
     }
     ctx.step("backup", "running");
-    match docker.find(&spec::backup_name(&name)) {
-        Ok(Some(b)) => {
-            if let Err(e) = docker.remove(&b.id) {
-                ctx.step("backup", "failed");
-                return failed("docker_error", msg!("Could not remove the backup container: {error}", error = e.detail()));
-            }
-            ctx.log(msg!("Removed the backup container"));
-            ctx.step("backup", "done");
+    let mut removed_backup = false;
+    if let Ok(Some(b)) = docker.find(&spec::backup_name(&name)) {
+        let release = release_of(docker, &b);
+        if let Err(e) = docker.remove(&b.id) {
+            ctx.step("backup", "failed");
+            return failed("docker_error", msg!("Could not remove the backup container: {error}", error = e.detail()));
         }
-        _ => ctx.step("backup", "skipped"),
+        released.extend(release);
+        ctx.log(msg!("Removed the backup container"));
+        removed_backup = true;
     }
+    // What an interrupted rollback left under the temporary name is a backup too.
+    let swap = spec::swap_name(&name);
+    if let Ok(Some(s)) = docker.find(&swap) {
+        let release = release_of(docker, &s);
+        if let Err(e) = docker.remove(&s.id) {
+            ctx.step("backup", "failed");
+            return failed("docker_error", msg!("Could not remove the backup container: {error}", error = e.detail()));
+        }
+        released.extend(release);
+        ctx.log(msg!("Removed the container {name}", name = &swap));
+        removed_backup = true;
+    }
+    ctx.step("backup", if removed_backup { "done" } else { "skipped" });
     if let Err(e) = store.delete_record(&name) {
         return failed("internal", msg!("Could not delete the instance settings: {error}", error = e.to_string()));
     }

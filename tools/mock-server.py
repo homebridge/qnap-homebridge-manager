@@ -1207,7 +1207,9 @@ def api(state, method, path, query, body):
                 return {"removed": True}
             steps = [{"key": "stop", "label": M("Stop the container"), "dur": 1.0},
                      {"key": "remove", "label": M("Remove the container"), "dur": 0.8},
-                     {"key": "backup", "label": M("Remove the backup container"), "dur": 0.6, "kind": "plain" if rec["backup"] else "skip"}]
+                     {"key": "backup", "label": M("Remove the backup container"), "dur": 0.6, "kind": "plain" if rec["backup"] else "skip"},
+                     {"key": "cleanup", "label": M("Remove unused images"), "dur": 0.6,
+                      "removed": [rec["spec"]["image"]] if rec["spec"]["image"] != "homebridge/homebridge:latest" else []}]
 
             def removed():
                 state.instances.pop(name, None)
@@ -1253,7 +1255,8 @@ def api(state, method, path, query, body):
         steps = [{"key": "stop", "label": M("Stop the current container"), "dur": 1.0},
                  {"key": "restore", "label": M("Switch back to the backup container"), "dur": 0.9},
                  {"key": "start", "label": M("Start the container"), "dur": 0.8},
-                 {"key": "verify", "label": M("Make sure it keeps running"), "dur": 2.6}]
+                 {"key": "verify", "label": M("Make sure it keeps running"), "dur": 2.6},
+                 {"key": "cleanup", "label": M("Remove unused images"), "dur": 0.5, "removed": []}]
 
         def rolled():
             b = rec["backup"]
@@ -1366,7 +1369,7 @@ def start_recreate(state, name, kind, new_image=None, replacing_unmanaged=None):
                        or (old_c is not None and (old_c["image_id"] != local["id"] or old_c.get("in_cs")))
                        or new_image is not None)
         steps = recreate_steps(state, ref, replacing, pull_changes=will_change)
-        # the last step of an upgrade: the Homebridge images nothing uses any more (one goes when a backup is replaced)
+        # the last step: the images nothing needs any more (one goes when a backup is replaced)
         steps.append({"key": "cleanup", "label": M("Remove unused images"), "dur": 0.7,
                       "removed": ["homebridge/homebridge (%s)" % rand_hex(12)] if will_change and rec.get("backup") else []})
         if not will_change and fail_at != "pull":
@@ -1375,6 +1378,8 @@ def start_recreate(state, name, kind, new_image=None, replacing_unmanaged=None):
             fail_at = None
     else:
         steps = recreate_steps(state, ref, replacing, pull_changes=ref not in state.images.local)
+        steps.append({"key": "cleanup", "label": M("Remove unused images"), "dur": 0.5,
+                      "removed": ["homebridge/homebridge (%s)" % rand_hex(12)] if old_c is not None and rec.get("backup") else []})
     if fail_at == "verify" and not replacing:
         fail_msg = M("The container keeps restarting")
 

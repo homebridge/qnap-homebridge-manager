@@ -59,7 +59,7 @@ Docker Engine API（HTTP over Unix socket）
 ```
 
 - **兩個 daemon**：容器清單合併兩邊（system-docker 在前）；依容器 ID 的操作先找 system-docker，沒有這個容器才轉給主 daemon，所以重建／回復的流程不用分辨容器在哪一邊。建立容器、拉映像、建網路只在 system-docker。主 daemon 上受本套件管理的容器（舊版建立的）標示為待套用，套用或升級時搬到 system-docker。
-- **升級後清除映像**：system-docker 沒有介面能清映像，升級成功後（沒有新映像時也一樣）刪掉沒有標籤、沒有任何容器在用、repository 是 Homebridge 的映像（或這次升級移除的備份所用的映像）。不刪有標籤的、不碰其他套件的、不 prune、不 force。
+- **清除映像**：system-docker 沒有介面能清映像。每個會移除容器或下載映像的工作（建立、套用、升級、換回備份、移除）不論成功、失敗或已還原都會清一次，「刪除備份」也會：刪掉沒有任何容器在用、而且是本套件的映像或映像名稱（細節見下方「清除映像」）。不碰其他套件的、不 prune、不 force。
 
 - **一個執行檔**：`hbmgr`。依賴只有 `serde`、`serde_json`、`libc`（必要時加雜湊）；Docker API 用自己寫的 HTTP/1.1 over Unix socket 用戶端（含 chunked 解碼）。不透過 shell、不呼叫 docker CLI。
 - **容器生命週期不綁 QPKG 服務**：容器用 Docker 的 restart policy 自己啟動。`Homebridge.sh start/stop` 只管介面（Apache 設定、圖示），不寫 crontab，QPKG 升級或停用不會中斷 HomeKit。移除套件也不動容器與工作目錄。
@@ -132,7 +132,11 @@ Docker Engine API（HTTP over Unix socket）
 
 **升級**：`GET /distribution/<image>/json` 的 digest 與本機 `RepoDigests` 不同＝有新版。升級工作＝拉取 → 映像 ID 有變（或容器還在主 daemon）才重建 → 清除不再使用的映像。也可以在升級時換映像（`oznu/homebridge` → `homebridge/homebridge:latest`）。
 
-**清除映像**（升級的最後一步，沒有新映像時也會跑）：system-docker 沒有介面能清映像，每次升級後被換掉的備份所用的舊映像會一直留著。只刪 system-docker 上同時符合下列條件的映像：沒有標籤、沒有任何容器在用（停止中與備份容器都算）、`RepoDigests` 的 repository 都以 `homebridge` 結尾（或是這次升級移除的備份所用的映像）。有標籤的、其他套件的（例如它們的 `*-previous` 回復映像、建置用的基底映像）、主 daemon 上的都不碰；不 force、不 prune。清除失敗只記在工作紀錄，不影響升級結果。
+**清除映像**（建立、套用、升級、換回備份、移除的最後一步，成功、失敗或已還原都會跑；「刪除備份」也會）：system-docker 沒有介面能清映像，被換掉或刪掉的備份、被移除的實例、建立失敗時下載的映像、換映像後的舊映像都會一直留著。只動 system-docker 上沒有任何容器在用（停止中與備份容器都算）的映像：
+- 沒有標籤的：`RepoDigests` 的 repository 都以 `homebridge` 結尾，或是這個工作移除的容器所用的。digest 分屬不同 repository 時逐一刪除 `repo@digest`（Docker 不允許用 id 刪這種映像）。
+- 名稱（`repo:tag`）：以 `homebridge` 結尾，或是這個工作移除的容器建立時用的（或這個工作下載的），而且沒有任何實例的 `spec.image`、也沒有其他執行中工作要用的映像是這個名稱。所以升級失敗還原後，實例指定的新映像會留著。
+
+其他套件的（例如它們的 `*-previous` 回復映像、建置用的基底映像）、主 daemon 上的都不碰；不 force、不 prune。清除失敗只記在工作紀錄，不影響工作結果。移除實例時，換回備份中斷而留下的 `<name>.hbmgr-swap` 也一併移除。
 
 **更新檢查**：只在開啟設定頁面時進行，沒有任何背景排程（不寫 crontab）。頁面載入時若上次檢查超過 10 分鐘（或從未檢查）就送出 `POST /updates/check`，另有手動的「檢查更新」按鈕（不受 10 分鐘限制）。結果快取在 `state/updates.json`，下次開啟前沿用。`oznu/homebridge` 另外標示「已停止維護」並建議改用新映像。另外，本機標籤已指向比容器更新的映像（別處拉過）也算「可升級」。
 

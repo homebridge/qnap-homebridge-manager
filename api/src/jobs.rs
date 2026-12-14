@@ -100,14 +100,7 @@ pub struct JobFile {
 /// The steps of each kind of job, in order.
 pub fn steps_of(kind: &str) -> Vec<Step> {
     let list: Vec<(&str, Msg)> = match kind {
-        "create" | "apply" => vec![
-            ("pull", msg!("Download the image")),
-            ("stop", msg!("Stop the old container")),
-            ("create", msg!("Create the new container")),
-            ("start", msg!("Start the container")),
-            ("verify", msg!("Make sure it keeps running")),
-        ],
-        "upgrade" => vec![
+        "create" | "apply" | "upgrade" => vec![
             ("pull", msg!("Download the image")),
             ("stop", msg!("Stop the old container")),
             ("create", msg!("Create the new container")),
@@ -120,11 +113,13 @@ pub fn steps_of(kind: &str) -> Vec<Step> {
             ("restore", msg!("Switch back to the backup container")),
             ("start", msg!("Start the container")),
             ("verify", msg!("Make sure it keeps running")),
+            ("cleanup", msg!("Remove unused images")),
         ],
         "remove" => vec![
             ("stop", msg!("Stop the container")),
             ("remove", msg!("Remove the container")),
             ("backup", msg!("Remove the backup container")),
+            ("cleanup", msg!("Remove unused images")),
         ],
         "check_updates" => vec![("check", msg!("Check for image updates"))],
         _ => Vec::new(),
@@ -289,8 +284,8 @@ fn read_log(store: &Store, id: &str, offset: u64) -> (String, u64) {
     (String::from_utf8_lossy(&buf).into_owned(), next)
 }
 
-/// `GET /jobs`: running jobs, or the last 50.
-pub fn list(store: &Store, active_only: bool) -> Vec<Value> {
+/// The ids of the job files, newest first.
+fn job_ids(store: &Store) -> Vec<String> {
     let mut ids: Vec<String> = fs::read_dir(store.jobs_dir())
         .into_iter()
         .flatten()
@@ -299,6 +294,17 @@ pub fn list(store: &Store, active_only: bool) -> Vec<Value> {
         .filter(|id| valid_id(id))
         .collect();
     ids.sort_by(|a, b| b.cmp(a));
+    ids
+}
+
+/// The jobs whose worker is still running.
+pub fn running(store: &Store) -> Vec<JobFile> {
+    job_ids(store).iter().filter_map(|id| load_checked(store, id)).filter(|jf| jf.job.status == "running").collect()
+}
+
+/// `GET /jobs`: running jobs, or the last 50.
+pub fn list(store: &Store, active_only: bool) -> Vec<Value> {
+    let ids = job_ids(store);
     let mut out = Vec::new();
     for id in ids {
         let Some(jf) = load_checked(store, &id) else { continue };
@@ -532,8 +538,10 @@ mod tests {
         assert!(valid_id(&id), "{id}");
         assert!(!valid_id("../../etc/passwd"));
         let keys = |kind: &str| steps_of(kind).iter().map(|s| s.key.clone()).collect::<Vec<_>>();
-        assert_eq!(keys("apply"), ["pull", "stop", "create", "start", "verify"]);
-        assert_eq!(keys("upgrade"), ["pull", "stop", "create", "start", "verify", "cleanup"]);
+        assert_eq!(keys("apply"), ["pull", "stop", "create", "start", "verify", "cleanup"]);
+        assert_eq!(keys("create"), keys("upgrade"));
+        assert_eq!(keys("rollback"), ["stop", "restore", "start", "verify", "cleanup"]);
+        assert_eq!(keys("remove"), ["stop", "remove", "backup", "cleanup"]);
         assert!(steps_of("upgrade").iter().all(|s| s.status == "pending"));
     }
 
@@ -680,7 +688,7 @@ mod tests {
         c.finish("failed", Value::Null, Some(JobError::new("docker_error", msg!("Docker reported an error: {error}", error = "x"))));
         assert_eq!(c.file.job.error.as_ref().unwrap().message, "Docker reported an error: x");
         let st: Vec<&str> = c.file.job.steps.iter().map(|s| s.status.as_str()).collect();
-        assert_eq!(st, ["done", "failed", "skipped", "skipped", "skipped"]);
+        assert_eq!(st, ["done", "failed", "skipped", "skipped", "skipped", "skipped"]);
         assert!(c.file.job.finished_at.is_some());
         let _ = fs::remove_dir_all(&s.root);
     }
