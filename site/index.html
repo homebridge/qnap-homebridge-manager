@@ -231,13 +231,23 @@
 					<h2 class="section-title" id="install-title">Install</h2>
 					<ol class="steps">
 						<li>Download <code>Homebridge_&lt;version&gt;_x86_64.qpkg</code> from the <a href="https://github.com/homebridge/qnap-homebridge-manager/releases/latest" data-download="install">latest release</a>.</li>
-						<li>In QTS, open <strong>App Center</strong>, choose <strong>Install Manually</strong> and select the file.</li>
+						<li>In QTS, open <strong>App Center</strong>, choose <strong>Install Manually</strong> (the icon at the top right) and select the file.</li>
 						<li>The package is not signed by QNAP. If App Center refuses it, allow the installation of apps without a valid digital signature in App Center’s settings, then try again.</li>
 						<li>Open <strong>Homebridge</strong> from the QTS main menu.</li>
 					</ol>
 					<p>Or install from an SSH session as an administrator:</p>
 					<pre><code>sh Homebridge_&lt;version&gt;_x86_64.qpkg</code></pre>
 					<p class="muted">Installing a newer version keeps your settings and leaves running containers alone. From version 1.2.0 on, the app offers new versions itself and installs them in one click.</p>
+
+					<h3 class="sub first-steps" id="first-steps">Your first Homebridge</h3>
+					<p>The app’s interface is in Traditional Chinese and Japanese, so each button is named here in both.</p>
+					<ol class="steps">
+						<li>Click <strong>Add Homebridge</strong> (新增 Homebridge / Homebridge を追加) at the end of the street.</li>
+						<li>Give it a name, an address (a fixed one, or one from your router by DHCP) and a work folder, then confirm. The work folder is mounted at <code>/homebridge</code> and holds the configuration, plugins and pairing.</li>
+						<li>The app pulls the <code>homebridge/homebridge</code> image, creates the container and starts it.</li>
+						<li>Click <strong>Open</strong> (開啟 / 開く) to reach its Homebridge web page, then pair it with the Home app.</li>
+					</ol>
+					<p>A Homebridge that already runs in Container Station stands grey on the street. Click <strong>Take over</strong> (接管 / 引き継ぐ) to manage it here.</p>
 				</div>
 				<aside class="box" aria-labelledby="req-title">
 					<h3 id="req-title">Requirements</h3>
