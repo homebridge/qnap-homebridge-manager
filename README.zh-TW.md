@@ -6,7 +6,7 @@
 
 介面支援繁體中文與日文。
 
-> 本專案是獨立專案，與 Homebridge 專案及 QNAP 無關，也未經其背書。Homebridge 本身使用官方的 [`homebridge/homebridge`](https://hub.docker.com/r/homebridge/homebridge) Docker 映像。
+> 本專案與 QNAP 無關，也未經 QNAP 背書。Homebridge 本身使用官方的 [`homebridge/homebridge`](https://hub.docker.com/r/homebridge/homebridge) Docker 映像。
 
 ## 功能
 

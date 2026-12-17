@@ -6,7 +6,7 @@ A QNAP app (QPKG) for running several [Homebridge](https://homebridge.io) instan
 
 The app's interface is in Traditional Chinese and Japanese.
 
-> This is an independent project. It is not affiliated with or endorsed by the Homebridge project or QNAP Systems. Homebridge itself runs from the official [`homebridge/homebridge`](https://hub.docker.com/r/homebridge/homebridge) Docker image.
+> This project is not affiliated with or endorsed by QNAP Systems. Homebridge itself runs from the official [`homebridge/homebridge`](https://hub.docker.com/r/homebridge/homebridge) Docker image.
 
 ## Features
 
