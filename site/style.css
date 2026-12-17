@@ -788,6 +788,10 @@ h1, h2, h3 {
 	font-size: 19px;
 }
 
+.sub.first-steps {
+	margin-top: 32px;
+}
+
 .flow {
 	display: grid;
 	grid-template-columns: repeat(4, minmax(0, 1fr));
